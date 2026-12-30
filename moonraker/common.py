@@ -15,7 +15,7 @@ import time
 import urllib.parse
 from enum import Enum, Flag, auto
 from abc import ABCMeta, abstractmethod
-from .utils import Sentinel, parse_ip_address
+from .utils import Sentinel, parse_ip_address, get_item_lowercase
 from .utils import json_wrapper as jsonw
 from .utils.exceptions import ServerError, AgentError
 
@@ -194,29 +194,27 @@ class ConnInfo:
         if not isinstance(value, ConnInfo):
             return False
         # Browsers don't send the Origin header for same-origin
-        # GET and HEAD requests.  These connections need to be
-        # equivalent for trusted client matching to work.  The
-        # origin should be compared for cross-origin requests.
-        # The Sec-Fetch-Site header is never compared as it isn't
-        # consistently sent on Chromium based browsers.
+        # GET and HEAD requests, nor does it send it for cross
+        # origin requests not made in cors mode.  These connections
+        # need to be equivalent for trusted client matching to work,
+        # so we don't compare the Sec-Fetch-Site headers.  The origin
+        # headers are compared only if both are supplied
         return (
             self.address == value.address and
             self.proxy_addr == value.proxy_addr and
-            (self.is_same_origin or self.origin == value.origin) and
             self.protocol == value.protocol and
-            self.host == value.host
+            self.host == value.host and
+            (
+                self.origin is None or value.origin is None
+                or self.origin == value.origin
+            )
         )
 
     def __hash__(self) -> int:
-        # Same situation as __eq__(), the hash should omit the
-        # origin for same origin requests and always omit
-        # sec_fetch_site
-        if self.is_same_origin:
-            return hash((
-                self.address, self.proxy_addr, self.protocol, self.host
-            ))
+        # Similar situation as __eq__(), the hash omits the Origin
+        # and Sec-Fetch-Site headers
         return hash((
-            self.address, self.proxy_addr, self.origin, self.protocol, self.host
+            self.address, self.proxy_addr, self.protocol, self.host
         ))
 
     def __str__(self) -> str:
@@ -239,21 +237,16 @@ class ConnInfo:
         if self.sec_fetch_site is None:
             # Sec-Fetch-Site header not provided.  This request
             # comes from an older browser or a non-browser application.
-            # Compare origin with host and return True if the Origin
-            # header is omitted.
+            # Fall back to direct comparison of origin and host headers.
+            # When no origin is provided assume that this is a same-origin
+            # request
             return self._compare_origin_to_host()
-        elif self.sec_fetch_site in ("same-origin", "none"):
-            # Header indicates that the origin is the same or the
-            # request comes from direct navigation
-            return True
         else:
-            # Sec-Fetch-Site == cross-site or same-site
-            # The Origin header MUST be provided to pass the
-            # check. Note some cross-site and same-site
-            # requests, such as image requests, do not include
-            # an origin.  Those must must be considered by
-            # the caller.
-            return self._compare_origin_to_host(default=False)
+            # Use the value of the Sec-Fetch-Site header to determine
+            # whether or not this is a same origin request.
+            # Sec-Fetch-Site == same-origin or none - Same Origin Request
+            # Sec-Fetch-Site == cross-site or same-site - Cross Origin Request
+            return self.sec_fetch_site in ("same-origin", "none")
 
     def host_to_url(self) -> str:
         if self.host is None:
@@ -294,8 +287,8 @@ class ConnInfo:
                 proxy_ip = remote_ip
                 remote_ip = x_ip_addr
         proto = request.protocol
-        origin = request.headers.get("Origin")
-        host = request.headers.get("Host")
+        origin = get_item_lowercase(request.headers, "Origin")
+        host = get_item_lowercase(request.headers, "Host")
         sec_fetch_site = request.headers.get("Sec-Fetch-Site")
         return cls(remote_ip, proxy_ip, proto, origin, host, sec_fetch_site)
 
@@ -389,10 +382,6 @@ class APIDefinition:
                 )
         rpc_methods: List[str] = []
         if is_remote:
-            # Request Types have no meaning for remote requests.  Therefore
-            # both GET and POST http requests are accepted.  JRPC requests do
-            # not need an associated RequestType, so the unknown value is used.
-            request_types = RequestType.GET | RequestType.POST
             rpc_methods.append(http_path[1:].replace('/', '.'))
         elif transports != TransportType.HTTP:
             name_parts = http_path[1:].split('/')

@@ -869,8 +869,10 @@ class Authorization:
             token_conn_info, user, hdl = self.oneshot_tokens.pop(token)
             hdl.cancel()
             if conn_info != token_conn_info:
-                logging.info(f"Oneshot Token IP Mismatch: expected {token_conn_info}"
-                             f", Recd: {conn_info}")
+                logging.info(
+                    f"Oneshot Token Conn Mismatch. Expected: {token_conn_info}\n"
+                    f"Received: {conn_info}"
+                )
                 return None
             return user
         else:
@@ -899,13 +901,12 @@ class Authorization:
         raise ServerError(f"Proxy address {proxy_ip} not trusted", 401)
 
     async def _check_host_authorized(self, conn_info: ConnInfo) -> None:
-        if (
-            self.strict_host_checking or
-            conn_info.host is None or
-            not conn_info.is_same_origin
-        ):
-            # We only need to check same-origin requests for DNS rebinding,
-            # CORS handles unauthorized Origins.
+        if self.strict_host_checking or conn_info.host is None:
+            # When strict host checking is available or the Host header is
+            # omitted we can skip host authorization.  Technically it shouldn't
+            # be necessary for cross origin requests, but we want to avoid
+            # caching a cross origin connection that contains an unauthorized
+            # host.
             return
         logging.debug("Performing default Host header validation")
         if not self.allowed_hosts:
@@ -913,7 +914,7 @@ class Authorization:
             # addresses, the machine's host name with a reserved private TLD,
             # and all bound IP addresses excluding link local addresses
             domains: list[str] = [
-                rf"{socket.gethostname()}(?:\.(?:internal|local))?",
+                rf"{socket.gethostname().lower()}(?:\.(?:internal|local))?",
                 "localhost", "127.0.0.1", "[::1]"
             ]
             machine: Machine = self.server.lookup_component("machine")
@@ -1028,9 +1029,9 @@ class Authorization:
 
     def _try_match_site(self, site: str, patterns: List[str]) -> bool:
         for pattern in patterns:
-            match = re.match(pattern, site)
+            match = re.match(pattern, site, re.IGNORECASE)
             if match is not None:
-                if match.group() == site:
+                if match.group().lower() == site.lower():
                     logging.debug(
                         f"Site pattern matched.  Site: {site} Pattern: {pattern}"
                     )
